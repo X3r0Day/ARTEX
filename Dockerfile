@@ -106,16 +106,31 @@ RUN set -eux; \
     ! grep -qE "Installing|ERRR|CRITICAL" /tmp/bbot-dry.log || { cat /tmp/bbot-dry.log; exit 1; }
 
 
-# Preinstall Playwright MCP and CLI (globally) so no npx network download is needed at runtime.
-# @playwright/mcp: browser MCP runs directly via `npx @playwright/mcp` (installed globally, no -y/@latest needed).
-# @playwright/cli: provides playwright-cli, verified with --help right after install.
-# Then install playwright (browser management) and preinstall chromium plus its system
-# dependencies via --with-deps, so MCP/CLI work on first start inside the container
-# without downloading browsers over the network.
-RUN npm install -g @playwright/mcp@latest @playwright/cli@latest playwright@latest \
+# Install the Playwright JS packages only. The browser binaries are NOT downloaded
+# into the image: the host's Playwright browser cache is bind-mounted read-only at
+# runtime (PLAYWRIGHT_BROWSERS_PATH, wired in docker-compose.yml), so the image stays
+# small and reuses the exact revision the host already has.
+#
+# The pins matter. @playwright/mcp and @playwright/cli each bundle their own
+# playwright build and demand a specific browser revision, so all three are pinned to
+# the same 1.63.0-alpha-2026-08-31 line (mcp 0.0.80 and cli 0.1.19 are the pair that
+# resolved to it). Bumping one without re-matching the mounted cache breaks browser
+# launch at runtime. Change these only alongside the cache.
+ARG PLAYWRIGHT_VERSION=1.63.0-alpha-2026-08-31
+ARG PLAYWRIGHT_MCP_VERSION=0.0.80
+ARG PLAYWRIGHT_CLI_VERSION=0.1.19
+# install-deps (unlike install --with-deps) installs only the apt shared libraries
+# Chromium needs (libnss3, libatk, gtk...) and does NOT download a browser. The
+# skip env stops the npm postinstall from fetching browsers during the install too.
+RUN PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm install -g \
+      "playwright@${PLAYWRIGHT_VERSION}" \
+      "@playwright/mcp@${PLAYWRIGHT_MCP_VERSION}" \
+      "@playwright/cli@${PLAYWRIGHT_CLI_VERSION}" \
     && playwright-cli --help \
-    && playwright install --with-deps chromium \
+    && playwright install-deps chromium \
     && rm -rf /var/lib/apt/lists/*
+# Where Playwright looks for browser binaries. Compose bind-mounts the host cache here.
+ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 WORKDIR /app
 # Binary compiled from source in the build stage above.
 COPY --from=build /out/artex /app/artex
